@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { acquire, holder, lockPath, mine, nodeCmdline, reclaim, release, waitFree } from "../src/lock.ts";
+import { acquire, forceRelease, holder, lockPath, mine, nodeCmdline, reclaim, release, waitFree } from "../src/lock.ts";
 
 const session = () => join(mkdtempSync(join(tmpdir(), "pibg-")), "s.jsonl");
 
@@ -90,4 +90,30 @@ test("a dead holder's lock under this Mac's other name is cleared", { skip: proc
 	assert.deepEqual(acquire(f, "tui"), { ok: true });
 	assert.equal(JSON.parse(readFileSync(lockPath(f), "utf8")).host, name);
 	release(f);
+});
+
+test("forceRelease clears a lock from another host", () => {
+	const f = session();
+	const remote = { pid: 148, host: "tau-old-pod", role: "tui" as const, startedAt: "2026-12-23T00:00:00.000Z" };
+	writeFileSync(lockPath(f), JSON.stringify(remote));
+	assert.deepEqual(forceRelease(f), { ok: true, released: remote });
+	assert.equal(existsSync(lockPath(f)), false);
+});
+
+test("forceRelease refuses to clear a live local holder", () => {
+	const f = session();
+	acquire(f, "tui");
+	const res = forceRelease(f);
+	assert.equal(res.ok, false);
+	if (!res.ok) {
+		assert.equal(res.reason, "local");
+		assert.equal(res.heldBy?.pid, process.pid);
+	}
+	assert.equal(existsSync(lockPath(f)), true);
+	release(f);
+});
+
+test("forceRelease returns none when unlocked", () => {
+	const f = session();
+	assert.deepEqual(forceRelease(f), { ok: false, reason: "none" });
 });
