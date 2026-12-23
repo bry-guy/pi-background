@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { acquire, forceRelease, holder, lockPath, mine, nodeCmdline, reclaim, release, waitFree } from "../src/lock.ts";
+import { acquire, holder, lockPath, mine, nodeCmdline, REMOTE_STALE_MS, reclaim, release, waitFree } from "../src/lock.ts";
 
 const session = () => join(mkdtempSync(join(tmpdir(), "pibg-")), "s.jsonl");
 
@@ -92,28 +92,30 @@ test("a dead holder's lock under this Mac's other name is cleared", { skip: proc
 	release(f);
 });
 
-test("forceRelease clears a lock from another host", () => {
+test("a fresh lock from another host blocks acquire", () => {
+	const f = session();
+	const remote = { pid: 148, host: "tau-other-pod", role: "tui" as const, startedAt: new Date().toISOString() };
+	writeFileSync(lockPath(f), JSON.stringify(remote));
+	assert.deepEqual(acquire(f, "tui"), { ok: false, heldBy: remote });
+});
+
+test("a stale lock from another host is automatically reclaimed", () => {
 	const f = session();
 	const remote = { pid: 148, host: "tau-old-pod", role: "tui" as const, startedAt: "2026-12-23T00:00:00.000Z" };
 	writeFileSync(lockPath(f), JSON.stringify(remote));
-	assert.deepEqual(forceRelease(f), { ok: true, released: remote });
-	assert.equal(existsSync(lockPath(f)), false);
-});
-
-test("forceRelease refuses to clear a live local holder", () => {
-	const f = session();
-	acquire(f, "tui");
-	const res = forceRelease(f);
-	assert.equal(res.ok, false);
-	if (!res.ok) {
-		assert.equal(res.reason, "local");
-		assert.equal(res.heldBy?.pid, process.pid);
-	}
-	assert.equal(existsSync(lockPath(f)), true);
+	const past = new Date(Date.now() - REMOTE_STALE_MS - 1_000);
+	utimesSync(lockPath(f), past, past);
+	assert.equal(holder(f), undefined);
+	assert.deepEqual(acquire(f, "tui"), { ok: true });
 	release(f);
 });
 
-test("forceRelease returns none when unlocked", () => {
+test("acquire heartbeats lock mtime and release stops it", async () => {
 	const f = session();
-	assert.deepEqual(forceRelease(f), { ok: false, reason: "none" });
+	assert.deepEqual(acquire(f, "tui", 25), { ok: true });
+	const past = new Date(Date.now() - 60_000);
+	utimesSync(lockPath(f), past, past);
+	await new Promise((r) => setTimeout(r, 80));
+	assert.ok(Date.now() - statSync(lockPath(f)).mtimeMs < 5_000);
+	release(f);
 });
