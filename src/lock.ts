@@ -141,6 +141,24 @@ export function release(file: string): void {
 	}
 }
 
+/**
+ * Force-remove a lock held by another host (where pid liveness cannot be checked), or a dead local holder.
+ * Refuses to remove a lock held by a live process on this host.
+ */
+export function forceRelease(file: string): { ok: true; released: Holder } | { ok: false; reason: "none" | "local"; heldBy?: Holder } {
+	let raw: string;
+	let h: Holder;
+	try {
+		raw = readFileSync(lockPath(file), "utf8");
+		h = JSON.parse(raw);
+	} catch {
+		return { ok: false, reason: "none" };
+	}
+	if (here(h.host) && alive(h.pid)) return { ok: false, reason: "local", heldBy: h };
+	reclaim(file, raw);
+	return { ok: true, released: h };
+}
+
 /** Poll until nobody holds the lock. Resolves false on timeout or abort. */
 export async function waitFree(file: string, timeoutMs = Infinity, signal?: AbortSignal): Promise<boolean> {
 	const end = Date.now() + timeoutMs;
