@@ -22,8 +22,8 @@ function startHeartbeat(file: string, intervalMs = HEARTBEAT_MS): void {
 			if (!mine(h)) return stopHeartbeat(file);
 			const now = new Date();
 			utimesSync(path, now, now);
-		} catch {
-			stopHeartbeat(file);
+		} catch (e) {
+			if ((e as NodeJS.ErrnoException)?.code === "ENOENT") stopHeartbeat(file);
 		}
 	}, intervalMs);
 	t.unref();
@@ -102,10 +102,11 @@ export function holder(file: string): Holder | undefined {
 		}
 		if (here(h.host)) {
 			if (alive(h.pid)) return h;
-		} else if (Date.now() - mtimeMs < REMOTE_STALE_MS) {
-			return h;
+			reclaim(file, raw);
+		} else {
+			if (Date.now() - mtimeMs < REMOTE_STALE_MS) return h;
+			reclaim(file, raw, mtimeMs);
 		}
-		reclaim(file, raw);
 	}
 	return undefined;
 }
@@ -116,7 +117,7 @@ const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(
  * Removes the lock only if it still holds `seen` (a dead holder's), under a short-lived `<lock>.reclaim` mutex:
  * two processes reclaiming at once would otherwise let the second delete the lock the first just took.
  */
-export function reclaim(file: string, seen: string): void {
+export function reclaim(file: string, seen: string, seenMtimeMs?: number): void {
 	const mutex = `${lockPath(file)}.reclaim`;
 	const tmp = `${mutex}.${process.pid}`;
 	writeFileSync(tmp, String(process.pid));
@@ -134,7 +135,12 @@ export function reclaim(file: string, seen: string): void {
 				continue;
 			}
 			try {
-				if (readFileSync(lockPath(file), "utf8") === seen) unlinkSync(lockPath(file));
+				if (
+					readFileSync(lockPath(file), "utf8") === seen &&
+					(seenMtimeMs === undefined || statSync(lockPath(file)).mtimeMs === seenMtimeMs)
+				) {
+					unlinkSync(lockPath(file));
+				}
 			} catch {
 			} finally {
 				unlinkSync(mutex);

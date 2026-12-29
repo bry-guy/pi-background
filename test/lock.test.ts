@@ -110,6 +110,21 @@ test("a stale lock from another host is automatically reclaimed", () => {
 	release(f);
 });
 
+test("reclaim does not delete a remote lock whose mtime was refreshed by a heartbeat", () => {
+	const f = session();
+	const remote = JSON.stringify({ pid: 148, host: "tau-other-pod", role: "tui", startedAt: "2026-12-23T00:00:00.000Z" });
+	writeFileSync(lockPath(f), remote);
+	const stale = new Date(Date.now() - REMOTE_STALE_MS - 1_000);
+	utimesSync(lockPath(f), stale, stale);
+	const seenMtimeMs = statSync(lockPath(f)).mtimeMs;
+	// A heartbeat arrives before reclaim acquires the mutex.
+	const fresh = new Date();
+	utimesSync(lockPath(f), fresh, fresh);
+	reclaim(f, remote, seenMtimeMs);
+	assert.equal(existsSync(lockPath(f)), true);
+	assert.equal(holder(f)?.pid, 148);
+});
+
 test("acquire heartbeats lock mtime and release stops it", async () => {
 	const f = session();
 	assert.deepEqual(acquire(f, "tui", 25), { ok: true });
@@ -117,5 +132,12 @@ test("acquire heartbeats lock mtime and release stops it", async () => {
 	utimesSync(lockPath(f), past, past);
 	await new Promise((r) => setTimeout(r, 80));
 	assert.ok(Date.now() - statSync(lockPath(f)).mtimeMs < 5_000);
+	release(f);
+	// Re-write a lock owned by this process with an old mtime and verify the stopped heartbeat no longer touches it.
+	writeFileSync(lockPath(f), JSON.stringify({ pid: process.pid, host: hostname(), role: "tui", startedAt: "" }));
+	utimesSync(lockPath(f), past, past);
+	const stoppedMtime = statSync(lockPath(f)).mtimeMs;
+	await new Promise((r) => setTimeout(r, 80));
+	assert.equal(statSync(lockPath(f)).mtimeMs, stoppedMtime);
 	release(f);
 });
