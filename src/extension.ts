@@ -4,7 +4,7 @@ import { connect, type Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, getPackageDir, SessionManager } from "@earendil-works/pi-coding-agent";
-import { acquire, forceRelease, here as isLocalHost, holder, mine, release, waitFree } from "./lock.ts";
+import { acquire, here as isLocalHost, holder, mine, release, waitFree } from "./lock.ts";
 import { type Ask, latestActivity, listRuns, type Run } from "./registry.ts";
 import { pruneChecks } from "./stall.ts";
 import { statusText, widgetLines } from "./widget.ts";
@@ -353,9 +353,7 @@ export default function (pi: ExtensionAPI) {
 		else if (got.heldBy.role !== "bg" && !mine(got.heldBy)) {
 			stale = file;
 			ctx.ui.notify(
-				isLocalHost(got.heldBy.host)
-					? `This session is open in another pi (pid ${got.heldBy.pid}). Writing from both corrupts it.`
-					: `This session is locked by another host (${got.heldBy.host}, pid ${got.heldBy.pid}). If it's gone, run /bg unlock.`,
+				`This session is open in another pi (pid ${got.heldBy.pid}${isLocalHost(got.heldBy.host) ? "" : ` on ${got.heldBy.host}`}). Writing from both corrupts it.`,
 				"warning",
 			);
 		}
@@ -391,9 +389,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		ctx.ui.notify(
 			h
-				? isLocalHost(h.host)
-					? `Not sent: pid ${h.pid} (${h.role}) is writing this session. ${h.role === "bg" ? "/bg stop it or wait" : "Close it there"}, then /resume this session.`
-					: `Not sent: pid ${h.pid} (${h.role}) on ${h.host} holds this session's lock. Close it there, or run /bg unlock if that host is gone.`
+				? `Not sent: pid ${h.pid}${isLocalHost(h.host) ? "" : ` on ${h.host}`} (${h.role}) is writing this session. ${h.role === "bg" ? "/bg stop it or wait" : "Close it there"}, then /resume this session.`
 				: "Not sent: this session changed on disk while it was open here. /resume it to load the latest version.",
 			"warning",
 		);
@@ -438,40 +434,13 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	/** /bg unlock: force-clear a stale lock from another host and reload the session. */
-	async function unlockSession(ctx: ExtensionContext) {
-		const file = ctx.sessionManager.getSessionFile();
-		if (!file) return ctx.ui.notify("This session isn't saved to a file.", "info");
-		if (mine(holder(file))) return ctx.ui.notify("This session is already locked by this pi.", "info");
-		const res = forceRelease(file);
-		if (!res.ok) {
-			if (res.reason === "local" && res.heldBy) {
-				const hint = res.heldBy.role === "bg" ? "Use /bg stop instead." : "Close it there first.";
-				return ctx.ui.notify(`Not unlocked: pid ${res.heldBy.pid} (${res.heldBy.role}) is still running on this host. ${hint}`, "warning");
-			}
-			if (stale === file) {
-				stale = undefined;
-				await ctx.switchSession(file, {
-					withSession: async (c) => c.ui.notify("Reloaded session and acquired lock.", "info"),
-				});
-				return;
-			}
-			return ctx.ui.notify("This session isn't locked.", "info");
-		}
-		stale = undefined;
-		await ctx.switchSession(file, {
-			withSession: async (c) =>
-				c.ui.notify(`Unlocked (cleared lock from ${res.released.host}, pid ${res.released.pid}).`, "info"),
-		});
-	}
-
 	pi.registerCommand("bg", {
-		description: "Background sessions: /bg <message> | /bg (answer a waiting run) | /bg list | /bg stop | /bg unlock",
+		description: "Background sessions: /bg <message> | /bg (answer a waiting run) | /bg list | /bg stop",
 		handler: async (args, ctx) => {
 			const arg = args.trim();
 			const runs = listRuns(runsDir());
-			if (/^(list|stop|unlock)\b/.test(arg) && arg !== "list" && arg !== "stop" && arg !== "unlock")
-				return ctx.ui.notify(`Unknown: /bg ${arg}. Use /bg list, /bg stop, /bg unlock, or /bg <message>.`, "warning");
+			if (/^(list|stop)\b/.test(arg) && arg !== "list" && arg !== "stop")
+				return ctx.ui.notify(`Unknown: /bg ${arg}. Use /bg list, /bg stop, or /bg <message>.`, "warning");
 			if (!arg) return answerWaiting(ctx);
 			if (arg === "list") {
 				ctx.ui.notify(runs.length ? runs.map(label).join("\n") : "No background runs.", "info");
@@ -485,7 +454,6 @@ export default function (pi: ExtensionAPI) {
 				if (r) process.kill(r.pid, "SIGTERM");
 				return;
 			}
-			if (arg === "unlock") return unlockSession(ctx);
 			const file = ctx.sessionManager.getSessionFile();
 			if (!file) return ctx.ui.notify("This session isn't saved to a file, so it can't run in the background.", "error");
 			if (!ctx.isIdle()) return ctx.ui.notify("Busy. Just switch sessions; the turn moves to the background.", "warning");
